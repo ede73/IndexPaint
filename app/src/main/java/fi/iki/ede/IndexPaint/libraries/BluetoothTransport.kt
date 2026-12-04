@@ -9,12 +9,17 @@ package fi.iki.ede.IndexPaint.libraries
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.le.BluetoothLeAdvertiser
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
+import android.os.ParcelUuid
 import android.util.Log
 import fi.iki.ede.IndexPaint.DrawingTransport
 import java.io.DataInputStream
@@ -35,6 +40,8 @@ class BluetoothTransport(
     @Volatile private var connectionThread: Thread? = null
     @Volatile private var ioThread: Thread? = null
     @Volatile private var serverSocket: BluetoothServerSocket? = null
+    @Volatile private var advertiser: BluetoothLeAdvertiser? = null
+    @Volatile private var advertiseCallback: AdvertiseCallback? = null
 
     fun getState(): Int = state
     override val isConnected: Boolean get() = state == STATE_CONNECTED
@@ -48,6 +55,7 @@ class BluetoothTransport(
     @SuppressLint("MissingPermission")
     @Synchronized fun startListening() {
         if (state == STATE_CONNECTED || acceptThread?.isAlive == true) return
+        startAdvertising()
         acceptThread = Thread({
             try {
                 adapter?.listenUsingRfcommWithServiceRecord(serviceName, serviceUuid)?.use { server ->
@@ -61,6 +69,7 @@ class BluetoothTransport(
                 notifyToast("Unable to listen for IndexPaint devices")
             } finally {
                 serverSocket = null
+                stopAdvertising()
                 if (state != STATE_CONNECTED) setState(STATE_NONE)
             }
         }, "IndexPaint-accept").also { it.start() }
@@ -96,6 +105,7 @@ class BluetoothTransport(
         }
         closeSocket()
         socket = connectedSocket
+        stopAdvertising()
         setState(STATE_CONNECTED)
         val data = Bundle().apply { putString(DEVICE_NAME, connectedSocket.remoteDevice.name ?: "IndexPaint device") }
         handler.obtainMessage(IPC_MESSAGE_DEVICE_NAME).apply { this.data = data }.sendToTarget()
@@ -137,6 +147,7 @@ class BluetoothTransport(
     }
 
     @Synchronized fun stop() {
+        stopAdvertising()
         acceptThread?.interrupt(); acceptThread = null
         connectionThread?.interrupt(); connectionThread = null
         ioThread?.interrupt(); ioThread = null
@@ -156,6 +167,49 @@ class BluetoothTransport(
     private fun closeSocket() {
         try { socket?.close() } catch (error: IOException) { Log.w(TAG, "Socket close failed", error) }
         socket = null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startAdvertising() {
+        if (advertiseCallback != null) return
+        val leAdvertiser = adapter?.bluetoothLeAdvertiser ?: return
+        val callback = object : AdvertiseCallback() {
+            override fun onStartFailure(errorCode: Int) {
+                Log.w(TAG, "IndexPaint BLE discovery advertising failed: $errorCode")
+                advertiseCallback = null
+                advertiser = null
+            }
+        }
+        try {
+            leAdvertiser.startAdvertising(
+                AdvertiseSettings.Builder()
+                    .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                    .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+                    .setConnectable(false)
+                    .build(),
+                AdvertiseData.Builder()
+                    .addServiceUuid(ParcelUuid(serviceUuid))
+                    .build(),
+                callback,
+            )
+            advertiser = leAdvertiser
+            advertiseCallback = callback
+        } catch (error: SecurityException) {
+            Log.w(TAG, "Missing permission for IndexPaint BLE discovery advertising", error)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopAdvertising() {
+        val callback = advertiseCallback ?: return
+        try {
+            advertiser?.stopAdvertising(callback)
+        } catch (error: SecurityException) {
+            Log.w(TAG, "Missing permission to stop IndexPaint BLE discovery advertising", error)
+        } finally {
+            advertiseCallback = null
+            advertiser = null
+        }
     }
 
     private fun notifyToast(message: String) {

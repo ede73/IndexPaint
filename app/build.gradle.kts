@@ -7,6 +7,7 @@ import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermission
 import groovy.json.JsonSlurper
 import com.github.triplet.gradle.androidpublisher.ResolutionStrategy
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -30,16 +31,28 @@ val existingReleaseAab = System.getenv("INDEXPAINT_EXISTING_AAB")?.takeIf(String
 val defaultKeystore = rootProject.file("signing/IndexPaint-release.keystore")
     .takeIf { it.isFile }
     ?: rootProject.file("../IndexPaint/signing/IndexPaint-release.keystore")
-val configuredKeystorePath = System.getenv("INDEXPAINT_KEYSTORE_PATH") ?: defaultKeystore.absolutePath
+val signingPropertiesFile = rootProject.file("signing.properties")
+val signingProperties = Properties().apply {
+    if (signingPropertiesFile.exists()) {
+        signingPropertiesFile.inputStream().use(::load)
+    }
+}
+val configuredKeystorePath = System.getenv("INDEXPAINT_KEYSTORE_PATH")
+    ?: signingProperties.getProperty("storeFile")
+    ?: defaultKeystore.absolutePath
 
-fun releaseSecret(environmentName: String): String? {
+fun releaseSecret(environmentName: String, propertyName: String): String? {
     if (!releaseRequested) return null
     return System.getenv(environmentName)?.takeIf(String::isNotBlank)
-        ?: error("GitHub Actions secret $environmentName is missing.")
+        ?: signingProperties.getProperty(propertyName)?.takeIf(String::isNotBlank)
+        ?: error("Set $environmentName in the environment or $propertyName in signing.properties.")
 }
 
-val releaseStorePassword = releaseSecret("INDEXPAINT_KEYSTORE_PASSWORD")
-val releaseKeyPassword = releaseSecret("INDEXPAINT_KEY_PASSWORD")
+val releaseStorePassword = releaseSecret("INDEXPAINT_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyPassword = releaseSecret("INDEXPAINT_KEY_PASSWORD", "keyPassword")
+val configuredKeyAlias = System.getenv("INDEXPAINT_KEY_ALIAS")
+    ?: signingProperties.getProperty("keyAlias")
+    ?: "vh"
 val publisherCredentialFile = layout.buildDirectory.file("tmp/play-publisher/credentials.json")
 
 android {
@@ -60,7 +73,7 @@ android {
         create("playUpload") {
             storeFile = rootProject.file(configuredKeystorePath)
             storePassword = releaseStorePassword
-            keyAlias = System.getenv("INDEXPAINT_KEY_ALIAS") ?: "vh"
+            keyAlias = configuredKeyAlias
             keyPassword = releaseKeyPassword
         }
     }

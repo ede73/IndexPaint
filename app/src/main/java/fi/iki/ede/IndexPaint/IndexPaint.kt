@@ -165,12 +165,16 @@ class IndexPaint : AppCompatActivity(), ColorPickerDialog.OnColorChangedListener
     }
 
     private fun requestBluetoothAndConnect() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) { app.disconnect(); app.connect(); return }
-        val missing = arrayOf(
-            Manifest.permission.BLUETOOTH_CONNECT,
-            Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.BLUETOOTH_ADVERTISE,
-        )
+        val requiredPermissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(
+                Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.BLUETOOTH_SCAN,
+                Manifest.permission.BLUETOOTH_ADVERTISE,
+            )
+        } else {
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        val missing = requiredPermissions
             .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) ActivityCompat.requestPermissions(this, missing.toTypedArray(), BLUETOOTH_PERMISSION_REQUEST)
         else { app.disconnect(); app.connect() }
