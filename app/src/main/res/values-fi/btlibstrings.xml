@@ -11,13 +11,11 @@
     <!-- DeviceListActivity -->
     <string name="scanning">Etsitään IndexPaint-laitteita…</string>
     <string name="select_device">Valitse IndexPaint-laite</string>
-    <string name="none_paired">Ei paritettuja laitteita</string>
     <string name="none_found">IndexPaint-laitteita ei löytynyt</string>
-    <string name="none_found_paired">Uusia laitteita ei löytynyt. Valitse paritettu laite yllä.</string>
-    <string name="connection_help">Valitse toinen puhelin vain toisella näytöllä. Toinen näyttö sulkeutuu automaattisesti yhteyden muodostuttua.</string>
-    <string name="title_paired_devices">Paritetut laitteet</string>
-    <string name="title_other_devices">Lähellä olevat IndexPaint-laitteet</string>
-    <string name="button_scan">Etsi IndexPaint-laitteita</string>
+    <string name="scan_unavailable">IndexPaint-haku ei käynnistynyt. Tarkista Bluetooth ja lähilaitelupa.</string>
+    <string name="connection_help">Napauta toisen laitteen vihreää tilapistettä. IndexPaint-laitteet näkyvät tässä automaattisesti.</string>
+    <string name="nearby_indexpaint_devices">Lähellä olevat IndexPaint-laitteet</string>
+    <string name="button_scan">Etsi uudelleen</string>
     <string name="unnamed_indexpaint_device">Nimetön IndexPaint-laite</string>
     <!-- Options Menu -->
     <string name="connect">Yhdistä puhelimeen</string>

@@ -265,11 +265,13 @@ class MyView(private val app: PaintApp) : View(app) {
         turnStatusSubtitlePaint.textSize = 12f * density
         val title = when {
             !localTurn -> "WAITING FOR PEER"
+            app.foldYieldPending -> "SENDING HANDOFF"
             app.foldTurnEnded -> "OPTIONAL HANDOVER NOTE"
             else -> "YOUR TURN"
         }
         val subtitle = when {
             !localTurn -> "Turn ${app.foldIndex + 1} · ${app.peerDisplayName()} is drawing"
+            app.foldYieldPending -> "Sending drawing and notes · waiting for receipt"
             app.foldTurnEnded -> "Draw or tap Text · Done passes the turn"
             else -> "Turn ${app.foldIndex + 1} · End Turn to choose what happens next"
         }

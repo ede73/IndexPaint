@@ -9,12 +9,13 @@ package fi.iki.ede.IndexPaint.libraries
 import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
-import android.content.BroadcastReceiver
-import android.content.Context
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.Intent
-import android.content.IntentFilter
-import android.os.Handler
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
 import android.view.View
@@ -24,23 +25,23 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.ListView
 import android.widget.TextView
-import androidx.core.content.ContextCompat
 import fi.iki.ede.IndexPaint.PaintApp
 import fi.iki.ede.IndexPaint.R
-import java.util.ArrayDeque
 
-/** Lists only Bluetooth devices advertising IndexPaint's RFCOMM service UUID. */
+/** Finds only devices advertising the IndexPaint service; RFCOMM still carries the drawing session. */
 class DeviceListActivity : Activity() {
+    private data class Peer(val device: BluetoothDevice, var rssi: Int)
+
     private val adapter: BluetoothAdapter? get() = BluetoothAdapter.getDefaultAdapter()
-    private lateinit var pairedDevicesAdapter: ArrayAdapter<String>
-    private lateinit var newDevicesAdapter: ArrayAdapter<String>
-    private val pairedAddresses = mutableListOf<String>()
-    private val discoveredAddresses = mutableSetOf<String>()
-    private val checkedAddresses = mutableSetOf<String>()
-    private val candidateDevices = linkedMapOf<String, BluetoothDevice>()
-    private val serviceLookupQueue = ArrayDeque<BluetoothDevice>()
-    private val newDeviceAddresses = mutableListOf<String>()
+    private val peers = linkedMapOf<String, Peer>()
+    private val peerAddresses = mutableListOf<String>()
+    private lateinit var peersAdapter: ArrayAdapter<String>
+    private lateinit var pickerTitle: TextView
+    private lateinit var scanButton: Button
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var scannerStarted = false
+
+    private val scanTimeout = Runnable { finishScan() }
     private val connectionMonitor = object : Runnable {
         override fun run() {
             if ((application as? PaintApp)?.isConnectedToPeer() == true) {
@@ -51,50 +52,21 @@ class DeviceListActivity : Activity() {
             }
         }
     }
-    private var activeLookupAddress: String? = null
-    private var activeLookupDevice: BluetoothDevice? = null
-    private var discoveryActive = false
-    private var scanWasRun = false
-    private lateinit var scanButton: Button
-    private val lookupTimeout = Runnable {
-        activeLookupDevice?.takeIf { it.bondState == BluetoothDevice.BOND_BONDED }?.let(::addPairedDevice)
-        activeLookupDevice = null
-        activeLookupAddress = null
-        requestNextServiceRecord()
-    }
 
-    private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                BluetoothDevice.ACTION_FOUND -> {
-                    val device = intent.bluetoothDevice() ?: return
-                    candidateDevices.putIfAbsent(device.address, device)
-                }
-                BluetoothDevice.ACTION_UUID -> {
-                    val device = intent.bluetoothDevice() ?: return
-                    val uuids = intent.getParcelableArrayExtra(BluetoothDevice.EXTRA_UUID)
-                        ?.filterIsInstance<ParcelUuid>()
-                        .orEmpty()
-                    if (uuids.any { it.uuid == BluetoothTransport.SERVICE_UUID }) addIndexPaintDevice(device)
-                    if (activeLookupAddress == device.address) {
-                        if (uuids.none { it.uuid == BluetoothTransport.SERVICE_UUID } && device.bondState == BluetoothDevice.BOND_BONDED) {
-                            addPairedDevice(device)
-                        }
-                        activeLookupAddress = null
-                        activeLookupDevice = null
-                        mainHandler.removeCallbacks(lookupTimeout)
-                        requestNextServiceRecord()
-                    }
-                }
-                BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
-                    discoveryActive = false
-                    setProgressBarIndeterminateVisibility(false)
-                    setTitle(R.string.select_device)
-                    candidateDevices.values.forEach(::enqueueServiceRecord)
-                    candidateDevices.clear()
-                    requestNextServiceRecord()
-                }
-            }
+    private val scanCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            addPeer(result.device, result.rssi)
+        }
+
+        override fun onBatchScanResults(results: MutableList<ScanResult>) {
+            results.forEach { addPeer(it.device, it.rssi) }
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            scannerStarted = false
+            mainHandler.removeCallbacks(scanTimeout)
+            pickerTitle.setText(R.string.scan_unavailable)
+            scanButton.isEnabled = true
         }
     }
 
@@ -102,33 +74,22 @@ class DeviceListActivity : Activity() {
         super.onCreate(savedInstanceState)
         requestWindowFeature(Window.FEATURE_INDETERMINATE_PROGRESS)
         setContentView(R.layout.device_list)
+        window.setLayout(
+            (resources.displayMetrics.widthPixels * 0.9f).toInt(),
+            (resources.displayMetrics.heightPixels * 0.72f).toInt(),
+        )
         setResult(RESULT_CANCELED)
-        pairedDevicesAdapter = ArrayAdapter(this, R.layout.device_name)
-        newDevicesAdapter = ArrayAdapter(this, R.layout.device_name)
-        findViewById<ListView>(R.id.paired_devices).apply {
-            adapter = pairedDevicesAdapter
-            onItemClickListener = deviceClickListener
-        }
+        pickerTitle = findViewById(R.id.picker_title)
+        peersAdapter = ArrayAdapter(this, R.layout.device_name)
         findViewById<ListView>(R.id.new_devices).apply {
-            adapter = newDevicesAdapter
+            adapter = peersAdapter
             onItemClickListener = deviceClickListener
         }
-        scanButton = findViewById<Button>(R.id.button_scan)
-        scanButton.setOnClickListener {
-            startDiscovery()
-        }
-
-        val filter = IntentFilter().apply {
-            addAction(BluetoothDevice.ACTION_FOUND)
-            addAction(BluetoothDevice.ACTION_UUID)
-            addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
-        }
-        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
-
-        val bonded = adapter?.bondedDevices.orEmpty()
-        bonded.forEach(::enqueueServiceRecord)
-        if (bonded.isEmpty()) pairedDevicesAdapter.add(getString(R.string.none_paired))
-        requestNextServiceRecord()
+        findViewById<View>(R.id.title_new_devices).visibility = View.VISIBLE
+        scanButton = findViewById(R.id.button_scan)
+        scanButton.setOnClickListener { startDiscovery() }
+        findViewById<View>(R.id.connection_help).setOnClickListener { startDiscovery() }
+        startDiscovery()
     }
 
     override fun onResume() {
@@ -142,112 +103,95 @@ class DeviceListActivity : Activity() {
     }
 
     private val deviceClickListener = AdapterView.OnItemClickListener { parent, _, position, _ ->
-        adapter?.cancelDiscovery()
-        val address = if (parent.id == R.id.paired_devices) {
-            pairedAddresses.getOrNull(position)
-        } else {
-            newDeviceAddresses.getOrNull(position)
-        } ?: return@OnItemClickListener
-        setResult(RESULT_OK, Intent().putExtra(EXTRA_DEVICE_ADDRESS, address))
+        val address = peerAddresses.getOrNull(position) ?: return@OnItemClickListener
+        stopScan()
+        val device = peers[address]?.device ?: return@OnItemClickListener
+        setResult(RESULT_OK, Intent().putExtra(EXTRA_DEVICE_ADDRESS, device.address))
         finish()
     }
 
-    private fun enqueueServiceRecord(device: BluetoothDevice) {
-        if (!checkedAddresses.add(device.address)) return
-        serviceLookupQueue.addLast(device)
-    }
+    private fun addPeer(device: BluetoothDevice, rssi: Int) {
+        val peer = peers[device.address]
+        if (peer == null) peers[device.address] = Peer(device, rssi) else peer.rssi = rssi
 
-    private fun requestNextServiceRecord() {
-        if (discoveryActive || activeLookupAddress != null) return
-        val device = serviceLookupQueue.pollFirst()
-        if (device == null) {
-            showEmptyResultIfReady()
-            return
+        // Strongest signal first so the physically closest IndexPaint device is easiest to select.
+        val sorted = peers.values.sortedByDescending { it.rssi }
+        peerAddresses.clear()
+        peerAddresses.addAll(sorted.map { it.device.address })
+        peersAdapter.clear()
+        sorted.forEach { peer ->
+            val name = runCatching { peer.device.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: getString(R.string.unnamed_indexpaint_device)
+            peersAdapter.add(name)
         }
-        activeLookupAddress = device.address
-        activeLookupDevice = device
-        if (device.fetchUuidsWithSdp()) {
-            mainHandler.postDelayed(lookupTimeout, UUID_LOOKUP_TIMEOUT_MS)
-        } else {
-            activeLookupAddress = null
-            activeLookupDevice = null
-            if (device.bondState == BluetoothDevice.BOND_BONDED) addPairedDevice(device)
-            mainHandler.post(::requestNextServiceRecord)
-        }
-    }
-
-    private fun addIndexPaintDevice(device: BluetoothDevice) {
-        if (!discoveredAddresses.add(device.address)) return
-        val name = runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
-            ?: getString(R.string.unnamed_indexpaint_device)
-        if (device.bondState == BluetoothDevice.BOND_BONDED) {
-            addPairedDevice(device, name)
-        } else {
-            findViewById<View>(R.id.title_new_devices).visibility = View.VISIBLE
-            newDeviceAddresses.add(device.address)
-            newDevicesAdapter.add(name)
-        }
-    }
-
-    private fun addPairedDevice(device: BluetoothDevice, name: String? = null) {
-        if (device.address in pairedAddresses) return
-        if (pairedAddresses.isEmpty() && pairedDevicesAdapter.count == 1 &&
-            pairedDevicesAdapter.getItem(0) == getString(R.string.none_paired)
-        ) pairedDevicesAdapter.clear()
-        val deviceName = name ?: runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
-            ?: getString(R.string.unnamed_indexpaint_device)
-        findViewById<View>(R.id.title_paired_devices).visibility = View.VISIBLE
-        pairedAddresses.add(device.address)
-        pairedDevicesAdapter.add(deviceName)
-    }
-
-    private fun showEmptyResultIfReady() {
-        if (discoveryActive || activeLookupAddress != null || serviceLookupQueue.isNotEmpty()) return
-        if (pairedAddresses.isEmpty() && pairedDevicesAdapter.count == 0) pairedDevicesAdapter.add(getString(R.string.none_paired))
-        if (pairedDevicesAdapter.count > 0) findViewById<View>(R.id.title_paired_devices).visibility = View.VISIBLE
-        if (scanWasRun && newDeviceAddresses.isEmpty() && newDevicesAdapter.count == 0) {
-            newDevicesAdapter.add(getString(if (pairedAddresses.isEmpty()) R.string.none_found else R.string.none_found_paired))
-            findViewById<View>(R.id.title_new_devices).visibility = View.VISIBLE
-        }
-        scanButton.isEnabled = true
+        findViewById<View>(R.id.title_new_devices).visibility = View.VISIBLE
     }
 
     private fun startDiscovery() {
-        checkedAddresses.clear()
-        discoveredAddresses.clear()
-        candidateDevices.clear()
-        serviceLookupQueue.clear()
-        scanWasRun = true
-        newDeviceAddresses.clear()
-        newDevicesAdapter.clear()
-        discoveryActive = true
+        stopScan()
+        peers.clear()
+        peerAddresses.clear()
+        peersAdapter.clear()
+        pickerTitle.setText(R.string.scanning)
+        findViewById<View>(R.id.title_new_devices).visibility = View.VISIBLE
+        findViewById<View>(R.id.new_devices).visibility = View.VISIBLE
         scanButton.isEnabled = false
         setProgressBarIndeterminateVisibility(true)
-        setTitle(R.string.scanning)
-        findViewById<View>(R.id.title_new_devices).visibility = View.VISIBLE
-        val bluetooth = adapter
-        if (bluetooth == null || (!bluetooth.isDiscovering && !bluetooth.startDiscovery())) {
-            discoveryActive = false
+
+        val scanner = adapter?.bluetoothLeScanner
+        if (scanner == null) {
+            pickerTitle.setText(R.string.scan_unavailable)
+            scanButton.isEnabled = true
             setProgressBarIndeterminateVisibility(false)
-            showEmptyResultIfReady()
-        } else if (bluetooth.isDiscovering) {
-            // Android is already scanning; its completion broadcast will drain this list.
+            return
+        }
+
+        try {
+            val filter = ScanFilter.Builder()
+                .setServiceUuid(ParcelUuid(BluetoothTransport.SERVICE_UUID))
+                .build()
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .build()
+            scanner.startScan(listOf(filter), settings, scanCallback)
+            scannerStarted = true
+            mainHandler.postDelayed(scanTimeout, SCAN_DURATION_MS)
+        } catch (_: SecurityException) {
+            pickerTitle.setText(R.string.scan_unavailable)
+            scanButton.isEnabled = true
+            setProgressBarIndeterminateVisibility(false)
         }
     }
 
-    private fun Intent.bluetoothDevice(): BluetoothDevice? =
-        getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+    private fun finishScan() {
+        stopScan()
+        setProgressBarIndeterminateVisibility(false)
+        pickerTitle.setText(R.string.select_device)
+        if (peers.isEmpty()) peersAdapter.add(getString(R.string.none_found))
+        scanButton.isEnabled = true
+    }
+
+    private fun stopScan() {
+        mainHandler.removeCallbacks(scanTimeout)
+        if (!scannerStarted) return
+        try {
+            adapter?.bluetoothLeScanner?.stopScan(scanCallback)
+        } catch (_: SecurityException) {
+            // The permission may have been revoked while the picker was open.
+        } finally {
+            scannerStarted = false
+        }
+    }
 
     override fun onDestroy() {
-        adapter?.cancelDiscovery()
+        stopScan()
         mainHandler.removeCallbacksAndMessages(null)
-        try { unregisterReceiver(receiver) } catch (_: IllegalArgumentException) { }
         super.onDestroy()
     }
 
     companion object {
         const val EXTRA_DEVICE_ADDRESS = "device_address"
-        private const val UUID_LOOKUP_TIMEOUT_MS = 3_000L
+        private const val SCAN_DURATION_MS = 12_000L
         private const val CONNECTION_MONITOR_INTERVAL_MS = 200L
     }
 }
