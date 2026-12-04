@@ -15,6 +15,13 @@
     <string name="mnuMiscShareAs">Jaa kuva</string>
     <string name="mnuHideFoldHints">Piilota vuorovihjeet</string>
     <string name="mnuShowFoldHints">Näytä vuorovihjeet</string>
+    <string name="mnuPaperSize">Paperikoko</string>
+    <string name="mnuPaperA4">A4</string>
+    <string name="mnuPaperLetter">US Letter</string>
+    <string name="mnuZoomIn">Lähennä</string>
+    <string name="mnuZoomOut">Loitonna</string>
+    <string name="mnuZoomReset">Sovita näytölle</string>
+    <string name="mnuFoldFinish">Paljasta koko piirros…</string>
     <string name="txtChooseImage">Valitse kuva</string>
 
 </resources>

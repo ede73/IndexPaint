@@ -120,7 +120,7 @@ class DeviceListActivity : Activity() {
         peerAddresses.addAll(sorted.map { it.device.address })
         peersAdapter.clear()
         sorted.forEach { peer ->
-            val name = runCatching { peer.device.name }.getOrNull()?.takeIf { it.isNotBlank() }
+            val name = try { peer.device.name } catch (_: SecurityException) { null }?.takeIf { it.isNotBlank() }
                 ?: getString(R.string.unnamed_indexpaint_device)
             peersAdapter.add(name)
         }

@@ -236,7 +236,7 @@ class BluetoothTransport(
 
         fun hasBluetooth() = BluetoothAdapter.getDefaultAdapter() != null
         @SuppressLint("MissingPermission") fun isBluetoothEnabled() = BluetoothAdapter.getDefaultAdapter()?.isEnabled == true
-        fun enableBluetooth(activity: Activity, requestCode: Int) = activity.startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), requestCode)
+        @SuppressLint("MissingPermission") fun enableBluetooth(activity: Activity, requestCode: Int) = activity.startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), requestCode)
 
         @SuppressLint("MissingPermission")
         fun ensureDiscoverability(activity: Activity, requestCode: Int): Boolean {

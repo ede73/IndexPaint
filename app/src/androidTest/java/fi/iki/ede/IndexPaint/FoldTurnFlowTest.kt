@@ -56,7 +56,7 @@ class FoldTurnFlowTest {
         onView(withText("End Turn")).perform(click())
         onView(withText("Finish drawing & reveal")).perform(click())
         assertTrue("Choosing reveal should send the final drawing", app.foldFinishPending)
-        assertTrue(transport.messages.any { it == DrawingMessage.FoldFinishRequest })
+        awaitMessage<DrawingMessage.FoldFinishRequest>(transport) { it == DrawingMessage.FoldFinishRequest }
         deliverToApp(app, DrawingMessage.FoldFinishResponse(accepted = true))
         assertTrue(app.foldRevealed)
         assertFalse(app.foldSessionActive)

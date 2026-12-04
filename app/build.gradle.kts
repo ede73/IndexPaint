@@ -7,17 +7,17 @@ import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermission
 import groovy.json.JsonSlurper
 import com.github.triplet.gradle.androidpublisher.ResolutionStrategy
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.play.publisher)
 }
 
 val requestedTaskNames = gradle.startParameter.taskNames.map { it.substringAfterLast(':') }.toSet()
 val releaseTaskNames = setOf(
-    "generateSignedBundle", "verifyReleaseSigning", "verifyReleaseBundleSignature",
+    "assembleRelease", "generateSignedBundle", "verifyReleaseSigning", "verifyReleaseBundleSignature",
     "bundleRelease", "publishInternal", "publishReleaseBundle"
 )
 val publishingTaskNames = setOf("publishInternal", "publishReleaseBundle")
@@ -81,6 +81,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = signingConfigs.getByName("playUpload")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -92,8 +93,11 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
-    kotlinOptions {
-        jvmTarget = "11"
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_11)
     }
 }
 
@@ -165,7 +169,7 @@ val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
         val storeFile = rootProject.file(configuredKeystorePath)
         check(storeFile.isFile) { "Keystore file was not found at: ${storeFile.absolutePath}" }
         val storePassword = checkNotNull(releaseStorePassword)
-        val alias = System.getenv("INDEXPAINT_KEY_ALIAS") ?: "vh"
+        val alias = configuredKeyAlias
         val keyPassword = checkNotNull(releaseKeyPassword)
         val keyStore = KeyStore.getInstance(System.getenv("INDEXPAINT_KEYSTORE_TYPE") ?: "JKS")
         FileInputStream(storeFile).use { keyStore.load(it, storePassword.toCharArray()) }
@@ -203,7 +207,7 @@ tasks.register("verifyReleaseBundleSignature") {
         FileInputStream(storeFile).use {
             keyStore.load(it, checkNotNull(releaseStorePassword).toCharArray())
         }
-        val alias = System.getenv("INDEXPAINT_KEY_ALIAS") ?: "vh"
+        val alias = configuredKeyAlias
         val expectedCertificate = checkNotNull(keyStore.getCertificate(alias))
 
         val signers = linkedSetOf<String>()
@@ -235,7 +239,6 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.material)
-    implementation("androidx.core:core:1.9.0")
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)

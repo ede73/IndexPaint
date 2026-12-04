@@ -92,6 +92,7 @@ class PaintApp : Application() {
     private var peerProtocolVersion: Int? = null
     val foldLayers = sortedMapOf<Int, Bitmap>()
     private val foldLayerFiles = sortedMapOf<Int, File>()
+    private val compactingFoldBitmaps = mutableSetOf<Bitmap>()
     private val imageTransfers = mutableMapOf<String, ImageTransfer>()
     private val foldImageTransfers = mutableMapOf<String, ImageTransfer>()
     private val foldHandoffTransfers = mutableMapOf<String, ImageTransfer>()
@@ -392,8 +393,7 @@ class PaintApp : Application() {
         lastCommittedYieldIndex = -1
         lastCommittedYieldBoundary = Float.NaN
         peerFoldPreview = null
-        foldLayers.values.forEach { if (!it.isRecycled) it.recycle() }
-        foldLayers.clear()
+        clearFoldLayers()
         clearFoldLayerFiles()
         foldImageTransfers.clear()
         foldHandoffTransfers.clear()
@@ -473,25 +473,31 @@ class PaintApp : Application() {
 
     fun requestFoldFinish() {
         if (!isLocalFoldTurn() || foldFinishPending || foldYieldPending || !isConnectedToPeer()) return
+        val index = foldIndex
         val layer = checkNotNull(view).snapshotDrawingLayer()
-        foldLayers[foldIndex]?.takeIf { !it.isRecycled }?.recycle()
-        foldLayers[foldIndex] = layer
+        foldLayers[index]?.takeIf { !it.isRecycled && it !in compactingFoldBitmaps }?.recycle()
+        foldLayers[index] = layer
         foldFinishPending = true
         (currentActivity as? IndexPaint)?.onFoldSessionChanged()
-        if (!sendFoldLayer(foldIndex, layer)) {
-            foldFinishPending = false
-            toast("Could not send drawing")
-            (currentActivity as? IndexPaint)?.onFoldSessionChanged()
-            return
-        }
-        if (!sendMessage(DrawingMessage.FoldFinishRequest)) {
-            foldFinishPending = false
-            toast("Could not send the end-session request")
-        } else {
-            toast("Ending session and revealing the whole drawing…")
-        }
-        (currentActivity as? IndexPaint)?.onFoldSessionChanged()
         updateFoldAccessibility()
+        Thread({
+            val layerSent = sendFoldLayer(index, layer)
+            val requestSent = layerSent && sendEncodedMessage(DrawingMessage.FoldFinishRequest)
+            commandHandler.post {
+                if (!foldFinishPending || foldIndex != index) return@post
+                if (!layerSent) {
+                    foldFinishPending = false
+                    toast("Could not send drawing")
+                } else if (!requestSent) {
+                    foldFinishPending = false
+                    toast("Could not send the end-session request")
+                } else {
+                    toast("Ending session and revealing the whole drawing…")
+                }
+                (currentActivity as? IndexPaint)?.onFoldSessionChanged()
+                updateFoldAccessibility()
+            }
+        }, "IndexPaint-finish-$index").start()
     }
 
     private fun retryPendingYield() {
@@ -515,7 +521,7 @@ class PaintApp : Application() {
         Thread({
             val sent = sendFoldLayer(index, layer, "$messageId-d") &&
                 sendFoldHandoffAnnotation(index, metadata, "$messageId-m") &&
-                sendMessage(DrawingMessage.FoldYield(messageId, index, boundary))
+                sendEncodedMessage(DrawingMessage.FoldYield(messageId, index, boundary))
             commandHandler.post {
                 if (pendingYieldMessageId != messageId || !foldYieldPending || foldIndex != index) return@post
                 if (!sent) Log.w(TAG, "Handoff $messageId send failed; queued retry ${pendingYieldRetryCount + 1}")
@@ -547,7 +553,7 @@ class PaintApp : Application() {
             Log.i(TAG, "Sending fold layer $transferId: ${layer.width}x${layer.height}, ${output.size()} bytes, $total chunks")
             for (chunkIndex in 0 until total) {
                 val start = chunkIndex * FOLD_IMAGE_CHUNK_CHARS
-                check(sendMessage(DrawingMessage.FoldLayerChunk(
+                check(sendEncodedMessage(DrawingMessage.FoldLayerChunk(
                     transferId, index, chunkIndex, total,
                     encoded.substring(start, minOf(start + FOLD_IMAGE_CHUNK_CHARS, encoded.length)),
                 )))
@@ -565,7 +571,7 @@ class PaintApp : Application() {
             Log.i(TAG, "Sending handoff notes $transferId: ${annotation.width}x${annotation.height}, ${output.size()} bytes, $total chunks")
             for (chunkIndex in 0 until total) {
                 val start = chunkIndex * FOLD_IMAGE_CHUNK_CHARS
-                check(sendMessage(DrawingMessage.FoldHandoffChunk(
+                check(sendEncodedMessage(DrawingMessage.FoldHandoffChunk(
                     transferId, index, chunkIndex, total,
                     encoded.substring(start, minOf(start + FOLD_IMAGE_CHUNK_CHARS, encoded.length)),
                 )))
@@ -651,27 +657,37 @@ class PaintApp : Application() {
     }
 
     private fun storeFoldLayer(index: Int, bitmap: Bitmap) {
-        foldLayers.remove(index)?.takeIf { !it.isRecycled && it !== bitmap }?.recycle()
+        foldLayers.remove(index)?.takeIf { !it.isRecycled && it !== bitmap && it !in compactingFoldBitmaps }?.recycle()
         foldLayerFiles.remove(index)?.delete()
         foldLayers[index] = bitmap
     }
 
+    private fun clearFoldLayers() {
+        foldLayers.values.forEach { if (!it.isRecycled && it !in compactingFoldBitmaps) it.recycle() }
+        foldLayers.clear()
+    }
+
     private fun compactFoldLayers(keepIndex: Int) {
         foldLayers.keys.toList().filter { it < keepIndex }.forEach { index ->
-            val bitmap = foldLayers.remove(index) ?: return@forEach
-            val file = runCatching { File.createTempFile("indexpaint-fold-", ".png", cacheDir) }.getOrNull()
-            if (file == null) {
-                foldLayers[index] = bitmap
-                return@forEach
-            }
-            val saved = runCatching { FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) } }.getOrDefault(false)
-            if (saved) {
-                foldLayerFiles[index] = file
-                if (!bitmap.isRecycled) bitmap.recycle()
-            } else {
-                file.delete()
-                foldLayers[index] = bitmap
-            }
+            val bitmap = foldLayers[index] ?: return@forEach
+            if (!compactingFoldBitmaps.add(bitmap)) return@forEach
+            Thread({
+                val file = runCatching { File.createTempFile("indexpaint-fold-", ".png", cacheDir) }.getOrNull()
+                val saved = file != null && runCatching {
+                    FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                }.getOrDefault(false)
+                commandHandler.post {
+                    compactingFoldBitmaps.remove(bitmap)
+                    if (saved && foldSessionActive && foldLayers[index] === bitmap) {
+                        foldLayers.remove(index)
+                        foldLayerFiles[index] = checkNotNull(file)
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                    } else {
+                        file?.delete()
+                        if (foldLayers[index] !== bitmap && !bitmap.isRecycled) bitmap.recycle()
+                    }
+                }
+            }, "IndexPaint-compact-$index").start()
         }
     }
 
@@ -699,8 +715,7 @@ class PaintApp : Application() {
         foldTurnEnded = false
         foldFinishPending = false
         peerFoldPreview = null
-        foldLayers.values.forEach { if (!it.isRecycled) it.recycle() }
-        foldLayers.clear()
+        clearFoldLayers()
         clearFoldLayerFiles()
         incomingHandoffAnnotations.values.forEach { if (!it.isRecycled) it.recycle() }
         incomingHandoffAnnotations.clear()
@@ -759,8 +774,7 @@ class PaintApp : Application() {
         foldSessionActive = false
         foldRevealed = true
         peerFoldPreview = null
-        foldLayers.values.forEach { if (!it.isRecycled) it.recycle() }
-        foldLayers.clear()
+        clearFoldLayers()
         clearFoldLayerFiles()
         view?.clearHandoffAnnotations()
         view?.clearFoldTextObjects()
@@ -863,29 +877,36 @@ class PaintApp : Application() {
                 else -> return true
             }
         }
-        return try {
-            val activeTransport = transport ?: return false
-            if (!activeTransport.isConnected) return false
-            activeTransport.send(DrawingProtocol.encode(message))
-            true
-        } catch (error: Exception) { Log.e(TAG, "Failed to send peer message", error); false }
+        return sendEncodedMessage(message)
     }
+
+    private fun sendEncodedMessage(message: DrawingMessage): Boolean = try {
+        val activeTransport = transport ?: return false
+        if (!activeTransport.isConnected) return false
+        activeTransport.send(DrawingProtocol.encode(message))
+        true
+    } catch (error: Exception) { Log.e(TAG, "Failed to send peer message", error); false }
 
     fun shareBitmap() {
         if (transport?.isConnected != true) return
-        try {
-            val output = ByteArrayOutputStream()
-            val snapshot = view?.snapshotDrawingLayer()
-            (snapshot ?: localBitmap).compress(Bitmap.CompressFormat.PNG, 100, output)
-            snapshot?.recycle()
-            val encoded = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
-            val transferId = UUID.randomUUID().toString()
-            val total = (encoded.length + IMAGE_CHUNK_CHARS - 1) / IMAGE_CHUNK_CHARS
-            for (index in 0 until total) {
-                val start = index * IMAGE_CHUNK_CHARS
-                sendMessage(DrawingMessage.ImageChunk(transferId, index, total, encoded.substring(start, minOf(start + IMAGE_CHUNK_CHARS, encoded.length))))
+        val bitmapToShare = view?.snapshotDrawingLayer() ?: localBitmap.copy(Bitmap.Config.ARGB_8888, false)
+        Thread({
+            try {
+                val output = ByteArrayOutputStream()
+                bitmapToShare.compress(Bitmap.CompressFormat.PNG, 100, output)
+                val encoded = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+                val transferId = UUID.randomUUID().toString()
+                val total = (encoded.length + IMAGE_CHUNK_CHARS - 1) / IMAGE_CHUNK_CHARS
+                for (index in 0 until total) {
+                    val start = index * IMAGE_CHUNK_CHARS
+                    sendEncodedMessage(DrawingMessage.ImageChunk(transferId, index, total, encoded.substring(start, minOf(start + IMAGE_CHUNK_CHARS, encoded.length))))
+                }
+            } catch (error: Exception) {
+                Log.e(TAG, "Could not share bitmap", error)
+            } finally {
+                if (!bitmapToShare.isRecycled) bitmapToShare.recycle()
             }
-        } catch (error: Exception) { Log.e(TAG, "Could not share bitmap", error) }
+        }, "IndexPaint-share-bitmap").start()
     }
 
     fun changePaperSize(size: PaperSize, notifyPeer: Boolean = true) {
@@ -910,12 +931,18 @@ class PaintApp : Application() {
     fun saveBitmap() {
         val folder = getExternalFilesDir("Pictures") ?: filesDir
         val file = File(folder, String.format(Locale.US, "IndexPaint-%d.png", Calendar.getInstance().timeInMillis))
-        try {
-            val snapshot = view?.snapshotDrawingLayer()
-            FileOutputStream(file).use { (snapshot ?: localBitmap).compress(Bitmap.CompressFormat.PNG, 100, it) }
-            snapshot?.recycle()
-            toast("Saved to ${file.absolutePath}")
-        } catch (error: Exception) { Log.e(TAG, "Unable to save drawing", error); toast("Could not save drawing") }
+        val bitmapToSave = view?.snapshotDrawingLayer() ?: localBitmap.copy(Bitmap.Config.ARGB_8888, false)
+        Thread({
+            try {
+                FileOutputStream(file).use { bitmapToSave.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                commandHandler.post { toast("Saved to ${file.absolutePath}") }
+            } catch (error: Exception) {
+                Log.e(TAG, "Unable to save drawing", error)
+                commandHandler.post { toast("Could not save drawing") }
+            } finally {
+                if (!bitmapToSave.isRecycled) bitmapToSave.recycle()
+            }
+        }, "IndexPaint-save-bitmap").start()
     }
 
     fun setCurrentActivity(activity: Activity) {
