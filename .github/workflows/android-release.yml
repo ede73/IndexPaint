@@ -32,16 +32,14 @@ concurrency:
 
 jobs:
   release:
-    # Only ede73 may start or rerun this release workflow, from any branch or PR ref.
+    # Only ede73 may start or rerun this release workflow, locked to main via the android-internal-testing environment.
     if: github.actor == 'ede73' && github.triggering_actor == 'ede73'
-    runs-on: [self-hosted, macOS, indexpaint-release]
+    runs-on: ubuntu-24.04
+    environment: android-internal-testing
     timeout-minutes: 90
     outputs:
       release_tag_name: ${{ steps.release_tag.outputs.tag_name }}
       release_tag_source_sha: ${{ steps.release_tag.outputs.source_sha }}
-    env:
-      ANDROID_HOME: /Users/ede/Library/Android/sdk
-      ANDROID_SDK_ROOT: /Users/ede/Library/Android/sdk
     steps:
       - name: Check required inputs and secrets
         env:
@@ -96,6 +94,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Materialize signing keystore
         env:
@@ -170,9 +173,9 @@ jobs:
             echo "Legacy AAB artifact from run ${ARTIFACT_RUN_ID}; recording its checksum now."
           fi
           if [ -f app-release.aab.sha256 ]; then
-            shasum -a 256 -c app-release.aab.sha256
+            sha256sum -c app-release.aab.sha256
           else
-            shasum -a 256 app-release.aab
+            sha256sum app-release.aab
           fi
 
       - name: Publish the selected existing AAB to Internal testing
@@ -253,7 +256,7 @@ jobs:
         run: |
           set -euo pipefail
           cd app/build/outputs/bundle/release
-          shasum -a 256 app-release.aab > app-release.aab.sha256
+          sha256sum app-release.aab > app-release.aab.sha256
           {
             echo "build_run_id=${GITHUB_RUN_ID}"
             echo "source_ref=${SOURCE_REF}"
